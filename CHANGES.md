@@ -8,13 +8,57 @@ Features:
 -
 
 Changes:
+- CI: Publish to PyPI with trusted publishing instead of an API token. #373
+- Add a PR template with an AI Disclosure section.
+- CI: the benchmark now works on fork and Dependabot PRs, with commenting and artifact pushes split into a separate privileged workflow, and fork PRs gated behind a `run-benchmark` label. #332
+- CI: benchmark runs are superseded when a PR is updated, time out after 15 minutes, and pin their third-party action to a commit SHA. #332
+- CI: GitHub workflows are brought up-to-date with the sibling repositories `courts-db`, `reporters-db`, and `juriscraper` .
+- Use generics in `resolve_citations()`, `filter_citations()`, `annotate_citations()`, and `disambiguate_reporters()`.
+
+Fixes:
+- CI: harden the benchmark's `repository_dispatch` job against shell script
+  injection by passing `client_payload` values through the environment and
+  validating their shape, instead of interpolating them into `run:`. #337
+- Fix 2 `TypeError`s raised in `get_citations(markup_text=...)` when
+  `clean_steps` was omitted or lacked `"html"`. The documented fallback that
+  prepends the `html` step was both unreachable and broken.
+- Fix "no changes" label handling for `CHANGES.md`
+- CI: lock `pyahocorasick` 2.3.1 instead of 2.0.0. 2.0.0 has no Python 3.12
+  wheels, and building it from source fails with GCC 15 (C23 makes `bool` a
+  keyword), which broke the Python 3.12 test and lint jobs.
+
+## Current
+
+**2.7.8 - 2026-07-01**
+
+Features:
+-
+
+Changes:
+- CI: bump GitHub Actions to Node 24 runtimes, clearing the directly-fixable Node 20 deprecation warnings
+
+Fixes:
+- De-duplicate identical editions in `all_editions` (and across
+  `exact_editions`/`variation_editions`) so a single canonical citation never
+  lists the same `Edition` twice. The whitespace relaxation in #305 made every
+  reporter with a whitespace-only variation surface a spurious duplicate, and
+  the `S.W.2d` custom regex did so even before #305; distinct editions
+  (genuine ambiguity) are preserved. #317
+
+**2.7.7 - 2026-06-25**
+
+Features:
+- Relax inter-token whitespace when matching reporter abbreviations, so spaced-out print forms like `123 N. Y. S. 2d 456` match the compact `N.Y.S.2d` in reporters-db. Periods stay mandatory. #305
+
+Changes:
 -
 
 Fixes:
 - Modifies rendering of AhocorasickTokenizer parameter in API docs II
 - Removed star-pagination markers from extracted text #293
-
-## Current
+- Benchmark: fix inverted gains/losses, broken Markdown tables (citation
+  tokens with embedded newlines), and compare documents by id. Adds a net
+  citation-count summary. #212
 
 **2.7.6 - 2025-06-25**
 

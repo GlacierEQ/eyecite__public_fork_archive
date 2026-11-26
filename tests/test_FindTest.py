@@ -841,6 +841,112 @@ class FindTest(TestCase):
         # fmt: on
         self.run_test_pairs(test_pairs, "Citation extraction")
 
+    def test_relaxed_reporter_whitespace(self):
+        """Do we match reporters printed with extra inter-token whitespace?
+
+        Reporter abbreviations are stored compactly in reporters-db (e.g.
+        "N.Y.S.2d"), but the older/official print style spaces the tokens out
+        ("N. Y. S. 2d"). Whitespace between tokens is relaxed at match time
+        while periods stay mandatory. See #305.
+        """
+        # fmt: off
+        test_pairs = (
+            # Spaced single-letter reporters
+            ('123 N. Y. S. 2d 456',
+             [case_citation(volume='123', page='456',
+                            reporter='N.Y.S.2d',
+                            reporter_found='N. Y. S. 2d')]),
+            ('260 F. R. D. 38',
+             [case_citation(volume='260', page='38',
+                            reporter='F.R.D.',
+                            reporter_found='F. R. D.')]),
+            ('8 N. Y. 3d 204',
+             [case_citation(volume='8', page='204',
+                            reporter='N.Y.3d',
+                            reporter_found='N. Y. 3d')]),
+            # Partially spaced (space only after the final period)
+            ('799 N.Y.S. 2d 795',
+             [case_citation(volume='799', page='795',
+                            reporter='N.Y.S.2d',
+                            reporter_found='N.Y.S. 2d')]),
+            # Multi-word reporter with spaced tokens
+            ('31 Ohio C. C. 270',
+             [case_citation(volume='31', page='270',
+                            reporter='Ohio C.C.',
+                            reporter_found='Ohio C. C.')]),
+            # Compact forms still match unchanged
+            ('799 N.Y.S.2d 795',
+             [case_citation(volume='799', page='795',
+                            reporter='N.Y.S.2d')]),
+            # Short cite with a spaced reporter, which goes through the
+            # separate short_cite_re path. "N. Y. S. 2d" is not a registered
+            # variation, so it matches only via the whitespace relaxation --
+            # unlike the "U. S." short cites elsewhere in this file, which
+            # still pass through their reporters-db variation. Once those
+            # whitespace-only variations are removed (reporters-db #261),
+            # this relaxation becomes the only path for spaced short cites,
+            # so guard that short_cite_re composes with it.
+            ('See Adarand, 799 N. Y. S. 2d, at 797',
+             [case_citation(volume='799', page='797', reporter='N.Y.S.2d',
+                            reporter_found='N. Y. S. 2d', short=True,
+                            metadata={'antecedent_guess': 'Adarand'})]),
+            # Law citations (laws.json) and journal citations (journals.json)
+            # build their regexes through the same chokepoint, so the
+            # relaxation applies to them too. Spaced "U. S. C." / "F. B. I. S."
+            # are not registered variations, so these only match via it.
+            ('18 U. S. C. § 4241',
+             [law_citation('18 U. S. C. § 4241', reporter='U.S.C.',
+                           reporter_found='U. S. C.',
+                           groups={'title': '18', 'section': '4241'})]),
+            ('1 F. B. I. S. 1',
+             [journal_citation('1 F. B. I. S. 1', reporter='F.B.I.S.',
+                               reporter_found='F. B. I. S.')]),
+        )
+        # fmt: on
+        self.run_test_pairs(test_pairs, "Relaxed reporter whitespace")
+
+    def test_no_duplicate_editions(self):
+        """Is the same Edition never listed twice in all_editions? (#317)
+
+        A single edition can be reached both as an exact match and as a
+        variation, surfacing the identical Edition object twice. This happens
+        via two independent mechanisms:
+
+        * the whitespace relaxation (#305) makes a reporter's canonical regex
+          and its whitespace-only variation regex both match the plain text
+          (e.g. ``F.3d`` / ``F. 3d``); and
+        * the ``S.W.2d`` custom regex omits ``$edition``, so its canonical and
+          variation substitutions are byte-identical and collapse into one
+          extractor carrying the edition as both an exact match and a variation
+          (this one predates #305).
+
+        Either way the duplicate is a spurious copy of the same edition, not
+        genuine ambiguity, so it must not inflate ``all_editions``.
+        """
+        # Each of these should resolve to exactly one edition, listed once.
+        for cite_string in (
+            "238 F.3d 273",  # whitespace-only variation (#305)
+            "410 U.S. 113",
+            "123 F.2d 456",
+            "5 Cal. 4th 1",
+            "410 S.W.2d 1",  # custom-regex collapse, predates #305
+        ):
+            cite = get_citations(cite_string)[0]
+            self.assertEqual(
+                len(cite.all_editions),
+                1,
+                msg=f"{cite_string!r} has duplicate editions: "
+                f"{[e.short_name for e in cite.all_editions]}",
+            )
+            self.assertEqual(len(set(cite.all_editions)), 1)
+
+        # Genuine ambiguity must be preserved: "B.R." maps to two distinct
+        # editions (Bankruptcy Reporter and Baltimore City Reports), so
+        # de-duplication must not collapse it to one.
+        ambiguous = get_citations("1 B.R. 1")[0]
+        self.assertEqual(len(ambiguous.all_editions), 2)
+        self.assertEqual(len(set(ambiguous.all_editions)), 2)
+
     def test_find_law_citations(self):
         """Can we find citations from laws.json?"""
         # fmt: off
@@ -1299,6 +1405,33 @@ class FindTest(TestCase):
             self.assertFalse(
                 any(isinstance(cite, ReferenceCitation) for cite in citations)
             )
+
+    def test_markup_text_without_html_clean_step(self) -> None:
+        """Does passing `markup_text` without an `html` clean step auto-add
+        it (with a warning) instead of crashing?
+
+        """
+        markup = "<p>Lissner v. Test, <i>1 U.S. 1</i> (1982)</p>"
+
+        # clean_steps omitted entirely (get_citations defaults it to None)
+        with self.assertLogs("eyecite.models", level="WARNING") as logs:
+            cites = get_citations(markup_text=markup)
+        self.assertEqual([c.matched_text() for c in cites], ["1 U.S. 1"])
+        self.assertTrue(
+            any("`html` has been added" in line for line in logs.output)
+        )
+
+        # clean_steps provided but missing "html", must prepend it
+        with self.assertLogs("eyecite.models", level="WARNING"):
+            cites = get_citations(
+                markup_text=markup, clean_steps=["all_whitespace"]
+            )
+        self.assertEqual([c.matched_text() for c in cites], ["1 U.S. 1"])
+
+        # clean_steps already containing "html" stays untouched and quiet
+        with self.assertNoLogs("eyecite.models", level="WARNING"):
+            cites = get_citations(markup_text=markup, clean_steps=["html"])
+        self.assertEqual([c.matched_text() for c in cites], ["1 U.S. 1"])
 
     def test_markup_plaintiff_and_antecedent_guesses(self) -> None:
         # Can we identify full case names in markup text
